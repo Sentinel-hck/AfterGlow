@@ -153,7 +153,8 @@ def yt_search(q):
         info = y.extract_info(f"ytsearch15:{q}", download=False)
     out = []
     for e in info.get("entries", []):
-        if not e or not e.get("id"):
+        vid = (e or {}).get("id") or ""
+        if len(vid) != 11 or e.get("live_status") in ("is_live", "is_upcoming") or e.get("is_live"):
             continue
         title = e.get("title") or "?"
         artist = (e.get("uploader") or e.get("channel") or "").replace(" - Topic", "")
@@ -166,9 +167,24 @@ def yt_search(q):
 
 def yt_stream(vid):
     import yt_dlp
-    o = {"quiet": True, "no_warnings": True, "noplaylist": True, "format": "bestaudio[ext=m4a]/bestaudio/best"}
-    with yt_dlp.YoutubeDL(o) as y:
-        return y.extract_info("https://www.youtube.com/watch?v=" + vid, download=False)["url"]
+    sel = "bestaudio[ext=m4a][protocol^=http]/bestaudio[protocol^=http]/best[protocol^=http]"
+    tries = [{}, {"extractor_args": {"youtube": {"player_client": ["android_vr"]}}},
+             {"extractor_args": {"youtube": {"player_client": ["ios"]}}},
+             {"extractor_args": {"youtube": {"player_client": ["tv"]}}}]
+    err = None
+    for extra in tries:
+        try:
+            o = {"quiet": True, "no_warnings": True, "noplaylist": True, "format": sel, "socket_timeout": 15}
+            o.update(extra)
+            with yt_dlp.YoutubeDL(o) as y:
+                info = y.extract_info("https://www.youtube.com/watch?v=" + vid, download=False)
+            url = info.get("url") or ""
+            if not url or ".m3u8" in url or "/manifest/" in url:
+                raise ValueError("uygun ses akışı yok")
+            return url
+        except Exception as e:
+            err = e
+    raise err
 
 
 def clean(s):
@@ -684,6 +700,7 @@ class Main(QWidget):
         self.listen, self.meta, self.lsave = d.get("listen", {}), d.get("meta", {}), 0.0
         self.fx_init()
         self.counted, self.quitting, self.tray_msg = False, False, False
+        self.fails = 0
         self.set_theme(self.theme, False)
         self.queue, self.idx, self.req = [], -1, 0
         self.lt, self.lx, self.li = [], [], -2
@@ -1293,8 +1310,14 @@ class Main(QWidget):
         bg(ljob)
 
     def on_stream(self, r, url):
-        if r != self.req or not url:
+        if r != self.req:
             return
+        if not url:  # akış alınamadı: art arda en fazla 2 kez sonraki şarkıya geç
+            self.fails += 1
+            if self.fails <= 2 and len(self.queue) > 1:
+                QTimer.singleShot(1500, lambda: r == self.req and self.step(1))
+            return
+        self.fails = 0
         self.next_line = ""; self.player.setSource(QUrl(url)); self.player.play(); self.start_fade()
 
     def on_lyrics(self, r, data):
